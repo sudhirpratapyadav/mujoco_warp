@@ -324,6 +324,67 @@ class SupportTest(parameterized.TestCase):
       err_msg="Solution mismatch with numpy",
     )
 
+  def test_jac(self):
+    """Tests jac against MuJoCo's mj_jac."""
+    # Load a simple model with multiple bodies
+    mjm, mjd, m, d = test_data.fixture("pendula.xml")
+
+    # Test for multiple bodies
+    for bodyid in range(1, min(5, mjm.nbody)):  # Test first few bodies
+      # Random point in global coordinates
+      point = np.random.uniform(low=-1.0, high=1.0, size=3)
+      point_wp = wp.vec3(point[0], point[1], point[2])
+
+      # Compute using MuJoCo
+      jacp_mj = np.zeros((3, mjm.nv))
+      jacr_mj = np.zeros((3, mjm.nv))
+      mujoco.mj_jac(mjm, mjd, jacp_mj, jacr_mj, point, bodyid)
+
+      # Compute using mujoco_warp
+      jacp_warp, jacr_warp = mjwarp.jac(m, d, point_wp, bodyid)
+
+      # Convert to numpy and compare (check world 0)
+      jacp_warp_np = jacp_warp.numpy()[0]  # (nworld, 3, nv) -> (3, nv)
+      jacr_warp_np = jacr_warp.numpy()[0]
+
+      # Compare
+      _assert_eq(jacp_warp_np, jacp_mj, f"jacp mismatch for body {bodyid}")
+      _assert_eq(jacr_warp_np, jacr_mj, f"jacr mismatch for body {bodyid}")
+
+  def test_jac_batch(self):
+    """Tests jac with multiple worlds."""
+    # Load model with multiple worlds
+    mjm, mjd, m, d = test_data.fixture("pendula.xml", nworld=4)
+
+    bodyid = 2
+    point = np.random.uniform(low=-1.0, high=1.0, size=3)
+    point_wp = wp.vec3(point[0], point[1], point[2])
+
+    # Compute using mujoco_warp (batched across worlds)
+    jacp_warp, jacr_warp = mjwarp.jac(m, d, point_wp, bodyid)
+
+    # Verify shape
+    self.assertEqual(jacp_warp.shape, (d.nworld, 3, m.nv))
+    self.assertEqual(jacr_warp.shape, (d.nworld, 3, m.nv))
+
+    # Compare against MuJoCo reference (world 0)
+    jacp_warp_np = jacp_warp.numpy()
+    jacr_warp_np = jacr_warp.numpy()
+
+    # Compute using MuJoCo (mjd was initialized from fixture)
+    jacp_mj = np.zeros((3, mjm.nv))
+    jacr_mj = np.zeros((3, mjm.nv))
+    mujoco.mj_jac(mjm, mjd, jacp_mj, jacr_mj, point, bodyid)
+
+    # Compare world 0 against MuJoCo
+    _assert_eq(jacp_warp_np[0], jacp_mj, "jacp mismatch for world 0")
+    _assert_eq(jacr_warp_np[0], jacr_mj, "jacr mismatch for world 0")
+
+    # Verify all worlds have same jacobian (initialized with same state)
+    for worldid in range(1, d.nworld):
+      _assert_eq(jacp_warp_np[worldid], jacp_warp_np[0], f"jacp differs across worlds at {worldid}")
+      _assert_eq(jacr_warp_np[worldid], jacr_warp_np[0], f"jacr differs across worlds at {worldid}")
+
 
 if __name__ == "__main__":
   wp.init()

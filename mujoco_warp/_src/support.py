@@ -402,6 +402,100 @@ def jac(
   return jacp, jacr
 
 
+@wp.kernel
+def _jac_kernel(
+  # Model:
+  nv: int,
+  body_parentid: wp.array(dtype=int),
+  body_rootid: wp.array(dtype=int),
+  dof_bodyid: wp.array(dtype=int),
+  # Data in:
+  subtree_com_in: wp.array2d(dtype=wp.vec3),
+  cdof_in: wp.array2d(dtype=wp.spatial_vector),
+  # In:
+  point: wp.vec3,
+  bodyid: int,
+  # Out:
+  jacp_out: wp.array3d(dtype=float),
+  jacr_out: wp.array3d(dtype=float),
+):
+  """Compute jacobian for one (world, dof) pair in parallel."""
+  worldid, dofid = wp.tid()
+
+  # Compute jacobian for this (world, dof) using existing device function
+  jacp_vec, jacr_vec = jac(
+    body_parentid,
+    body_rootid,
+    dof_bodyid,
+    subtree_com_in,
+    cdof_in,
+    point,
+    bodyid,
+    dofid,
+    worldid,
+  )
+
+  # Store in output arrays (nworld, 3, nv)
+  jacp_out[worldid, 0, dofid] = jacp_vec[0]
+  jacp_out[worldid, 1, dofid] = jacp_vec[1]
+  jacp_out[worldid, 2, dofid] = jacp_vec[2]
+
+  jacr_out[worldid, 0, dofid] = jacr_vec[0]
+  jacr_out[worldid, 1, dofid] = jacr_vec[1]
+  jacr_out[worldid, 2, dofid] = jacr_vec[2]
+
+
+@event_scope
+def compute_jac(
+  m: Model,
+  d: Data,
+  point: wp.vec3,
+  bodyid: int,
+) -> Tuple[wp.array3d, wp.array3d]:
+  """Compute 3-by-nv Jacobian of global point attached to body.
+
+  This is the Warp equivalent of MuJoCo's mj_jac function. Computes the
+  translational and rotational Jacobians for a point attached to a body
+  across all worlds in parallel.
+
+  The object type variants (site, body, bodycom, geom, subtreecom) all just
+  call this generic function with different (point, bodyid) parameters, so
+  they can be built on the user side.
+
+  Args:
+    m: The model containing kinematic and dynamic information (device).
+    d: The data object containing the current state and output arrays (device).
+    point: Global point coordinates.
+    bodyid: Body ID.
+
+  Returns:
+    jacp: Translational Jacobian (nworld, 3, nv).
+    jacr: Rotational Jacobian (nworld, 3, nv).
+  """
+  # Allocate output arrays
+  jacp = wp.zeros((d.nworld, 3, m.nv), dtype=float, device=d.qpos.device)
+  jacr = wp.zeros((d.nworld, 3, m.nv), dtype=float, device=d.qpos.device)
+
+  # Launch kernel: parallelize over (nworld, nv)
+  wp.launch(
+    kernel=_jac_kernel,
+    dim=(d.nworld, m.nv),
+    inputs=[
+      m.nv,
+      m.body_parentid,
+      m.body_rootid,
+      m.dof_bodyid,
+      d.subtree_com,
+      d.cdof,
+      point,
+      bodyid,
+    ],
+    outputs=[jacp, jacr],
+  )
+
+  return jacp, jacr
+
+
 @wp.func
 def jac_dot(
   # Model:
